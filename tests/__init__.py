@@ -1,7 +1,9 @@
 import math
+import sys
 from collections.abc import Container, Iterable
 from typing import Any, Generic, Protocol, TypeVar
 
+import cachetools
 from cachetools import Cache, TLRUCache, TTLCache
 
 C = TypeVar("C", bound=Cache)
@@ -881,6 +883,46 @@ class TimedCacheTestMixin(CacheTestMixin[T]):
         self.assertEqual([2], [key for key in cache])
         self.assertEqual({(1, 1)}, set(cache.expire()))
         self.assertEqual([2], [key for key in cache])
+
+    def test_timed_iter_calls(self):
+        cache = self.cache(maxsize=100, ttl=1000)
+        cache.update((i, i) for i in range(100))
+        calls = []
+
+        def profile(frame, event, arg):
+            if event == "call" and frame.f_code.co_filename == cachetools.__file__:
+                calls.append(frame.f_code.co_name)
+
+        sys.setprofile(profile)
+        try:
+            keys = list(cache)
+        finally:
+            sys.setprofile(None)
+        self.assertEqual(list(range(100)), keys)
+        # at most two calls per listed key, plus the constant cost of starting
+        self.assertLessEqual(len(calls), 2 * len(keys) + 10)
+
+    def test_timed_iter_fresh_per_step(self):
+        cache = self.cache(maxsize=2, ttl=2)
+        cache.update({1: 1, 2: 2})
+        keys = []
+        for key in cache:
+            keys.append(key)
+            cache.timer.tick()
+            cache.timer.tick()
+        # the second key expired before the iterator reached it
+        self.assertEqual([1], keys)
+
+    def test_timed_iter_held(self):
+        cache = self.cache(maxsize=2, ttl=1)
+        cache.update({1: 1, 2: 2})
+        keys = []
+        with cache.timer:
+            for key in cache:
+                keys.append(key)
+                cache.timer.tick()
+        self.assertEqual([1, 2], keys)
+        self.assertEqual([], list(cache))
 
     def test_timed_iter_modify(self):
         cache = self.cache(maxsize=6, ttl=2)
