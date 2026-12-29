@@ -443,40 +443,40 @@ class _TimedCache(Cache):
 
     class _Timer:
         def __init__(self, timer):
-            self.__timer = timer
-            self.__nesting = 0
+            self._timer = timer
+            self._nesting = 0
 
         def __call__(self):
-            if self.__nesting == 0:
-                return self.__timer()
+            if self._nesting == 0:
+                return self._timer()
             else:
-                return self.__time
+                return self._time
 
         def __enter__(self):
-            if self.__nesting == 0:
-                self.__time = time = self.__timer()
+            if self._nesting == 0:
+                self._time = time = self._timer()
             else:
-                time = self.__time
-            self.__nesting += 1
+                time = self._time
+            self._nesting += 1
             return time
 
         def __exit__(self, *exc):
-            self.__nesting -= 1
+            self._nesting -= 1
 
         def __copy__(self):
-            return _TimedCache._Timer(self.__timer)
+            return _TimedCache._Timer(self._timer)
 
         def __deepcopy__(self, memo):
             # otherwise __getattr__ forwards to the timer's own __deepcopy__
             import copy
 
-            return _TimedCache._Timer(copy.deepcopy(self.__timer, memo))
+            return _TimedCache._Timer(copy.deepcopy(self._timer, memo))
 
         def __reduce__(self):
-            return _TimedCache._Timer, (self.__timer,)
+            return _TimedCache._Timer, (self._timer,)
 
         def __getattr__(self, name):
-            return getattr(self.__timer, name)
+            return getattr(self._timer, name)
 
     def __init__(self, maxsize, timer, getsizeof=None):
         Cache.__init__(self, maxsize, getsizeof)
@@ -612,12 +612,22 @@ class TTLCache(_TimedCache):
         # Iterate over a snapshot of keys, in insertion order.  Inserting or
         # deleting items while iterating does not raise RuntimeError as for
         # dict, since items may also expire meanwhile.
+        timer = self.timer
+        links = self.__links
         for key in list(Cache.__iter__(self)):
-            # "freeze" time for iterator access
-            with self.timer as time:
-                link = self.__links.get(key)
+            # "freeze" time for iterator access, reading it afresh at each step
+            nesting = timer._nesting
+            if nesting == 0:
+                time = timer._time = timer._timer()
+            else:
+                time = timer._time
+            timer._nesting = nesting + 1
+            try:
+                link = links.get(key)
                 if link is not None and time < link.expires:
                     yield key
+            finally:
+                timer._nesting -= 1
 
     def __copy__(self):
         copy = super().__copy__()
@@ -777,12 +787,22 @@ class TLRUCache(_TimedCache):
         # Iterate over a snapshot of keys, in insertion order.  Inserting or
         # deleting items while iterating does not raise RuntimeError as for
         # dict, since items may also expire meanwhile.
+        timer = self.timer
+        items = self.__items
         for key in list(Cache.__iter__(self)):
-            # "freeze" time for iterator access
-            with self.timer as time:
-                item = self.__items.get(key)
+            # "freeze" time for iterator access, reading it afresh at each step
+            nesting = timer._nesting
+            if nesting == 0:
+                time = timer._time = timer._timer()
+            else:
+                time = timer._time
+            timer._nesting = nesting + 1
+            try:
+                item = items.get(key)
                 if item is not None and time < item.expires:
                     yield key
+            finally:
+                timer._nesting -= 1
 
     def __copy__(self):
         copy = super().__copy__()
